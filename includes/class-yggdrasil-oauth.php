@@ -1221,6 +1221,13 @@ class Yggdrasil_OAuth {
             header( 'X-Content-Type-Options: nosniff' );
         }
 
+        // 未登录时统一走 WordPress 标准登录页，确保两步验证、通行密钥、
+        // 验证码/防机器人以及单点登录等插件都能正常工作。
+        if ( ! is_user_logged_in() ) {
+            wp_safe_redirect( wp_login_url( $this->current_url() ) );
+            exit;
+        }
+
         if ( isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) ) {
             $this->handle_page_post();
         }
@@ -1752,23 +1759,12 @@ class Yggdrasil_OAuth {
      * @return string
      */
     private function render_login_html() {
-        $form = wp_login_form(
-            [
-                'echo'           => false,
-                'redirect'       => $this->current_url(),
-                'form_id'        => 'yggdrasil-oauth-login',
-                'label_username' => '用户名或邮箱',
-                'label_password' => '密码',
-                'label_remember' => '记住我',
-                'label_log_in'   => '登录',
-            ]
-        );
-
         return '<div class="yggdrasil-oauth__card">'
             . '<h2>登录以继续授权</h2>'
-            . '<p class="yggdrasil-oauth__hint">登录在当前 WordPress 站点完成；用户名和密码不会发送给 Minecraft 启动器。'
-            . '如果站点启用了两步验证或单点登录插件，会在此处正常生效。</p>'
-            . $form
+            . '<p class="yggdrasil-oauth__hint">登录将在 WordPress 标准登录页完成；站点启用的两步验证、通行密钥、'
+            . '验证码或单点登录等插件都会正常生效。用户名和密码不会发送给 Minecraft 启动器。</p>'
+            . '<p><a class="yggdrasil-oauth__button yggdrasil-oauth__button--primary" href="'
+            . esc_url( wp_login_url( $this->current_url() ) ) . '">前往登录</a></p>'
             . '</div>';
     }
 
