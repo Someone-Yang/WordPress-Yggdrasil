@@ -162,6 +162,16 @@ OAuth 登录入口。典型流程：
 OAuth 签名私钥保存在 WordPress options 中（与皮肤签名私钥相同），请保护好数据库备份；
 建议启用伪静态，便于 OIDC 客户端按 `issuer + /.well-known/openid-configuration` 发现端点。
 
+> **Nginx 注意事项**：部分站点会用 `location ~ /\. { return 404; }` 拦截所有点路径，
+> 这会把 `/wp-json/yggdrasil/v1/.well-known/openid-configuration` 变成 404。需要为该路径
+> （或 `/.well-known/`）增加精确放行并交给 WordPress 处理，例如：
+>
+> ```nginx
+> location = /wp-json/yggdrasil/v1/.well-known/openid-configuration {
+>     rewrite ^ /index.php?rest_route=/yggdrasil/v1/.well-known/openid-configuration? last;
+> }
+> ```
+
 支持的权限范围：
 
 | 权限范围 | 说明 |
