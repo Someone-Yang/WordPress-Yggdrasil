@@ -1,0 +1,116 @@
+/**
+ * OAuth 2.0 / Yggdrasil Connect 授权页面样式。
+ *
+ * 仅作用于 .yggdrasil-oauth 相关容器，无外部依赖。
+ */
+
+.yggdrasil-oauth__card,
+.yggdrasil-oauth__notice {
+    color: #1d2327;
+    font-size: 15px;
+    line-height: 1.6;
+    margin: 1em 0 1.5em;
+}
+
+.yggdrasil-oauth__card {
+    background: #fff;
+    border: 1px solid #dcdcde;
+    border-radius: 4px;
+    padding: 1.25em 1.5em;
+}
+
+.yggdrasil-oauth__card h2 {
+    border-bottom: 1px solid #dcdcde;
+    font-size: 1.35em;
+    line-height: 1.3;
+    margin: 0 0 0.75em;
+    padding-bottom: 0.4em;
+}
+
+.yggdrasil-oauth__card h3 {
+    font-size: 1.05em;
+    margin: 1.25em 0 0.5em;
+}
+
+.yggdrasil-oauth__hint {
+    color: #646970;
+    font-size: 13px;
+    margin: 0 0 1em;
+}
+
+.yggdrasil-oauth__app,
+.yggdrasil-oauth__redirect {
+    word-break: break-all;
+}
+
+.yggdrasil-oauth__scopes {
+    margin: 0 0 1em 1.25em;
+}
+
+.yggdrasil-oauth__scopes li {
+    margin-bottom: 0.35em;
+}
+
+.yggdrasil-oauth__profiles {
+    border: 0;
+    margin: 0;
+    padding: 0;
+}
+
+.yggdrasil-oauth__profile {
+    display: block;
+    margin: 0 0 0.5em;
+}
+
+.yggdrasil-oauth__profile code {
+    color: #646970;
+    font-size: 12px;
+}
+
+.yggdrasil-oauth__actions {
+    margin: 1.25em 0 0;
+}
+
+.yggdrasil-oauth__button {
+    background: #f6f7f7;
+    border: 1px solid #2271b1;
+    border-radius: 3px;
+    color: #2271b1;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1.8;
+    padding: 0.35em 1.2em;
+}
+
+.yggdrasil-oauth__button--primary {
+    background: #2271b1;
+    color: #fff;
+}
+
+.yggdrasil-oauth__notice {
+    border-left: 4px solid #2271b1;
+    border-radius: 3px;
+    padding: 0.75em 1em;
+}
+
+.yggdrasil-oauth__notice--success {
+    background: #edfaef;
+    border-left-color: #00a32a;
+}
+
+.yggdrasil-oauth__notice--error {
+    background: #fcf0f1;
+    border-left-color: #d63638;
+}
+
+.yggdrasil-oauth__notice--info {
+    background: #f0f6fc;
+    border-left-color: #2271b1;
+}
+
+/* [yggdrasil_oauth] 短代码输出的内容本身不带容器类，这里为页面中直接出现的元素兜底。 */
+.yggdrasil-oauth__card .login {
+    margin: 0;
+    padding: 0;
+    width: auto;
+}

@@ -186,6 +186,11 @@ class Yggdrasil_Auth_REST {
             'feature.non_email_login' => true,
         ];
 
+        // 声明支持 Yggdrasil Connect（OAuth 2.0 / OpenID Connect）登录。
+        if ( class_exists( 'Yggdrasil_OAuth' ) && Yggdrasil_OAuth::is_enabled() && Yggdrasil_OAuth::is_available() ) {
+            $meta['feature.openid_configuration_url'] = Yggdrasil_OAuth::get_discovery_url();
+        }
+
         /**
          * 过滤 API 元数据中的 meta 字段。
          *
@@ -242,6 +247,10 @@ class Yggdrasil_Auth_REST {
      * POST /authserver/authenticate
      */
     public function handle_authenticate( $request ) {
+        if ( ! $this->is_legacy_auth_enabled() ) {
+            return $this->error_response( 'Password login is disabled. Please use OAuth 2.0 login.', 403 );
+        }
+
         $params = $this->get_request_params( $request );
 
         $username     = isset( $params['username'] ) && is_string( $params['username'] ) ? trim( $params['username'] ) : '';
@@ -362,6 +371,15 @@ class Yggdrasil_Auth_REST {
             return $this->error_response( 'Invalid access token', 403 );
         }
 
+        // OAuth 访问令牌必须使用 OAuth 令牌端点刷新（refresh token 轮换）。
+        if ( isset( $token_row->oauth_client_id ) && '' !== (string) $token_row->oauth_client_id ) {
+            return $this->error_response( 'OAuth access token must be refreshed via the OAuth token endpoint', 403 );
+        }
+
+        if ( ! $this->is_legacy_auth_enabled() ) {
+            return $this->error_response( 'Password login is disabled. Please use OAuth 2.0 login.', 403 );
+        }
+
         if ( '' !== $client_token && $token_row->client_token !== $client_token ) {
             return $this->error_response( 'Client token mismatch', 403 );
         }
@@ -462,6 +480,13 @@ class Yggdrasil_Auth_REST {
             return $this->error_response( 'Invalid token', 403 );
         }
 
+        if (
+            ( ! isset( $token_row->oauth_client_id ) || '' === (string) $token_row->oauth_client_id )
+            && ! $this->is_legacy_auth_enabled()
+        ) {
+            return $this->error_response( 'Invalid token', 403 );
+        }
+
         // 用户已被删除时，其令牌视为无效。
         if ( ! get_user_by( 'id', (int) $token_row->user_id ) ) {
             return $this->error_response( 'Invalid token', 403 );
@@ -502,6 +527,10 @@ class Yggdrasil_Auth_REST {
      * POST /authserver/signout
      */
     public function handle_signout( $request ) {
+        if ( ! $this->is_legacy_auth_enabled() ) {
+            return $this->error_response( 'Password login is disabled. Please use OAuth 2.0 login.', 403 );
+        }
+
         $params = $this->get_request_params( $request );
 
         $username = isset( $params['username'] ) && is_string( $params['username'] ) ? trim( $params['username'] ) : '';
@@ -565,6 +594,14 @@ class Yggdrasil_Auth_REST {
             return $this->error_response( 'Invalid access token', 403 );
         }
 
+        // 关闭传统密码登录后，已签发的传统令牌也不能再用于进服。
+        if (
+            ( ! isset( $token_row->oauth_client_id ) || '' === (string) $token_row->oauth_client_id )
+            && ! $this->is_legacy_auth_enabled()
+        ) {
+            return $this->error_response( 'Password login is disabled. Please use OAuth 2.0 login.', 403 );
+        }
+
         // 档案必须属于令牌对应用户。
         $profile = Yggdrasil_Profiles::get_by_uuid( $selected_profile );
         if ( ! $profile || (int) $profile->user_id !== (int) $token_row->user_id ) {
@@ -574,6 +611,20 @@ class Yggdrasil_Auth_REST {
         // 令牌已绑定档案时，必须使用同一档案进服。
         if ( (int) $token_row->profile_id > 0 && (int) $token_row->profile_id !== (int) $profile->id ) {
             return $this->error_response( 'Selected profile does not match token', 403 );
+        }
+
+        // OAuth 访问令牌：必须授予 Join 权限且已绑定档案。
+        if ( isset( $token_row->oauth_client_id ) && '' !== (string) $token_row->oauth_client_id ) {
+            $scopes = preg_split( '/\s+/', trim( (string) $token_row->scopes ) );
+            if ( ! is_array( $scopes ) ) {
+                $scopes = [];
+            }
+            if ( ! in_array( 'Yggdrasil.Server.Join', $scopes, true ) ) {
+                return $this->error_response( 'Access token does not have the Yggdrasil.Server.Join scope', 403 );
+            }
+            if ( (int) $token_row->profile_id <= 0 ) {
+                return $this->error_response( 'OAuth access token is not bound to a profile', 403 );
+            }
         }
 
         // 令牌尚未绑定档案时，绑定当前选择的档案。
@@ -821,6 +872,19 @@ class Yggdrasil_Auth_REST {
     private function is_user_allowed( $user_id ) {
         if ( class_exists( 'Yggdrasil_Settings' ) ) {
             return Yggdrasil_Settings::is_user_allowed( $user_id );
+        }
+
+        return true;
+    }
+
+    /**
+     * 是否允许传统用户名/密码登录（Yggdrasil AuthServer）。
+     *
+     * @return bool
+     */
+    private function is_legacy_auth_enabled() {
+        if ( class_exists( 'Yggdrasil_Settings' ) && method_exists( 'Yggdrasil_Settings', 'is_legacy_auth_enabled' ) ) {
+            return (bool) Yggdrasil_Settings::is_legacy_auth_enabled();
         }
 
         return true;

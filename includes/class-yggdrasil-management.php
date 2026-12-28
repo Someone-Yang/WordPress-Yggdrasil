@@ -285,6 +285,24 @@ class Yggdrasil_Management {
                 }
                 break;
 
+            case 'create_oauth_page':
+                if ( ! current_user_can( 'manage_options' ) ) {
+                    $result = new WP_Error( 'ygg_forbidden', __( '您没有权限创建授权页面。', 'wordpress-yggdrasil' ) );
+                    break;
+                }
+                if ( ! class_exists( 'Yggdrasil_OAuth' ) ) {
+                    $result = new WP_Error( 'ygg_oauth_unavailable', __( 'OAuth 模块未加载。', 'wordpress-yggdrasil' ) );
+                    break;
+                }
+                $created_page_id = Yggdrasil_OAuth::maybe_create_page( true );
+                if ( $created_page_id > 0 ) {
+                    $result          = true;
+                    $success_message = __( '「授权登录」页面已就绪。', 'wordpress-yggdrasil' );
+                } else {
+                    $result = new WP_Error( 'ygg_page_failed', __( '授权页面创建失败，请检查站点权限或稍后重试。', 'wordpress-yggdrasil' ) );
+                }
+                break;
+
             default:
                 $result = new WP_Error( 'ygg_unknown_task', __( '未知操作，请刷新页面后重试。', 'wordpress-yggdrasil' ) );
                 break;
@@ -650,6 +668,15 @@ class Yggdrasil_Management {
         if ( in_array( strtolower( (string) $site_host ), [ 'localhost', '127.0.0.1', '::1' ], true ) ) {
             $skin_warnings[] = '站点地址为 localhost/127.0.0.1：其他设备上的游戏客户端无法访问该皮肤 URL，请把 WordPress 地址设为公网域名。';
         }
+        if ( class_exists( 'Yggdrasil_OAuth' ) && Yggdrasil_OAuth::is_enabled() && ! Yggdrasil_OAuth::is_available() ) {
+            $skin_warnings[] = 'OAuth 2.0 登录已启用，但 PHP openssl 扩展不可用：无法签发 ID 令牌，Yggdrasil Connect 登录将不可用。';
+        }
+        if ( class_exists( 'Yggdrasil_OAuth' ) && Yggdrasil_OAuth::is_enabled() && 'https' !== $site_scheme ) {
+            $skin_warnings[] = '站点当前未使用 HTTPS：Yggdrasil Connect 要求所有端点使用 HTTPS，支持该协议的启动器会拒绝 HTTP 站点。';
+        }
+        if ( class_exists( 'Yggdrasil_OAuth' ) && Yggdrasil_OAuth::is_enabled() && '' === (string) get_option( 'permalink_structure', '' ) ) {
+            $skin_warnings[] = '站点未启用伪静态：部分 OIDC 客户端会按 issuer 拼接 /.well-known 发现地址，可能无法发现 OAuth 端点；建议在「设置 → 固定链接」中启用非默认格式。';
+        }
         ?>
         <div class="wrap yggdrasil-admin">
             <h1><?php echo esc_html__( 'Yggdrasil 设置', 'wordpress-yggdrasil' ); ?></h1>
@@ -731,6 +758,88 @@ class Yggdrasil_Management {
                     </tr>
                 </tbody>
             </table>
+
+            <h2><?php echo esc_html__( 'OAuth 2.0 登录（Yggdrasil Connect）', 'wordpress-yggdrasil' ); ?></h2>
+            <?php
+            $oauth_enabled    = class_exists( 'Yggdrasil_OAuth' ) ? Yggdrasil_OAuth::is_enabled() : false;
+            $oauth_available  = class_exists( 'Yggdrasil_OAuth' ) ? Yggdrasil_OAuth::is_available() : false;
+            $oauth_discovery  = class_exists( 'Yggdrasil_OAuth' ) ? Yggdrasil_OAuth::get_discovery_url() : '';
+            $oauth_issuer     = class_exists( 'Yggdrasil_OAuth' ) ? Yggdrasil_OAuth::get_issuer() : '';
+            $oauth_client_id  = class_exists( 'Yggdrasil_OAuth' ) ? Yggdrasil_OAuth::get_shared_client_id() : '';
+            $oauth_page_id    = (int) get_option( 'ygg_oauth_page_id', 0 );
+            $oauth_page       = $oauth_page_id > 0 ? get_post( $oauth_page_id ) : null;
+            $oauth_page_ok    = is_object( $oauth_page ) && 'page' === $oauth_page->post_type && 'publish' === $oauth_page->post_status;
+            $oauth_page_url   = $oauth_page_ok ? get_permalink( $oauth_page_id ) : '';
+            $oauth_edit_url   = $oauth_page_ok ? get_edit_post_link( $oauth_page_id, 'raw' ) : '';
+            ?>
+            <?php if ( ! class_exists( 'Yggdrasil_OAuth' ) ) : ?>
+                <p><?php echo esc_html__( 'OAuth 模块未加载。', 'wordpress-yggdrasil' ); ?></p>
+            <?php else : ?>
+                <p class="description">
+                    <?php echo esc_html__( '启用后，支持 Yggdrasil Connect 的启动器（如 PCL-CE 等）会通过以下发现文档发现 OAuth 端点，登录时由浏览器打开 WordPress 授权页面，启动器不再接触 WordPress 密码。传统用户名/密码登录仍然可用。', 'wordpress-yggdrasil' ); ?>
+                </p>
+                <table class="form-table" role="presentation">
+                    <tbody>
+                        <tr>
+                            <th scope="row"><?php echo esc_html__( '功能状态', 'wordpress-yggdrasil' ); ?></th>
+                            <td>
+                                <?php echo esc_html( $oauth_enabled ? '已启用' : '已关闭' ); ?>
+                                ，
+                                <?php echo esc_html( $oauth_available ? '签名密钥可用（RS256）' : '签名密钥不可用（需要 PHP openssl）' ); ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th scope="row"><label for="ygg-oauth-discovery"><?php echo esc_html__( '发现文档', 'wordpress-yggdrasil' ); ?></label></th>
+                            <td>
+                                <input type="text" id="ygg-oauth-discovery" class="large-text code" value="<?php echo esc_attr( $oauth_discovery ); ?>" readonly="readonly" />
+                                <p class="description"><?php echo esc_html__( 'OpenID Connect Discovery 文档地址，API 元数据中的 feature.openid_configuration_url 指向这里。', 'wordpress-yggdrasil' ); ?></p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th scope="row"><?php echo esc_html__( 'Issuer', 'wordpress-yggdrasil' ); ?></th>
+                            <td><code><?php echo esc_html( $oauth_issuer ); ?></code></td>
+                        </tr>
+                        <tr>
+                            <th scope="row"><label for="ygg-oauth-client"><?php echo esc_html__( '公用客户端 ID', 'wordpress-yggdrasil' ); ?></label></th>
+                            <td>
+                                <input type="text" id="ygg-oauth-client" class="regular-text code" value="<?php echo esc_attr( $oauth_client_id ); ?>" readonly="readonly" />
+                                <p class="description"><?php echo esc_html__( '预置的公共客户端，无需密钥；启动器从发现文档读取 shared_client_id。', 'wordpress-yggdrasil' ); ?></p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th scope="row"><?php echo esc_html__( '授权页面', 'wordpress-yggdrasil' ); ?></th>
+                            <td>
+                                <?php if ( $oauth_page_ok ) : ?>
+                                    <p>
+                                        <strong><?php echo esc_html__( '已创建', 'wordpress-yggdrasil' ); ?></strong>
+                                        （ID：<?php echo esc_html( (string) $oauth_page_id ); ?>）
+                                    </p>
+                                    <p>
+                                        <a class="button" href="<?php echo esc_url( $oauth_page_url ); ?>"><?php echo esc_html__( '查看页面', 'wordpress-yggdrasil' ); ?></a>
+                                        <?php if ( $oauth_edit_url ) : ?>
+                                            <a class="button" href="<?php echo esc_url( $oauth_edit_url ); ?>"><?php echo esc_html__( '编辑页面', 'wordpress-yggdrasil' ); ?></a>
+                                        <?php endif; ?>
+                                    </p>
+                                <?php else : ?>
+                                    <p><?php echo esc_html__( '尚未创建「授权登录」页面，可使用下方按钮自动创建。', 'wordpress-yggdrasil' ); ?></p>
+                                <?php endif; ?>
+                                <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+                                    <?php $this->render_form_hidden_fields( 'create_oauth_page', 0, $admin_page_url ); ?>
+                                    <p>
+                                        <button type="submit" class="button button-secondary">
+                                            <?php echo esc_html( $oauth_page_ok ? __( '重新创建授权页面', 'wordpress-yggdrasil' ) : __( '创建授权页面', 'wordpress-yggdrasil' ) ); ?>
+                                        </button>
+                                    </p>
+                                    <p class="description"><?php echo esc_html__( '页面标题为「授权登录」，内容为 [yggdrasil_oauth] 短代码。', 'wordpress-yggdrasil' ); ?></p>
+                                </form>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p class="description">
+                    <?php echo esc_html__( '支持的权限范围：openid、profile、offline_access、Yggdrasil.PlayerProfiles.Select、Yggdrasil.PlayerProfiles.Read、Yggdrasil.Server.Join。设备代码流与授权代码流（PKCE）均已支持。', 'wordpress-yggdrasil' ); ?>
+                </p>
+            <?php endif; ?>
 
             <h2><?php echo esc_html__( '使用统计', 'wordpress-yggdrasil' ); ?></h2>
             <table class="form-table" role="presentation">

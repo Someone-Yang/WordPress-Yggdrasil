@@ -35,6 +35,8 @@ class Yggdrasil_Settings {
     const OPTION_EXTRA_SKIN_DOMAINS      = 'yggdrasil_extra_skin_domains';
     const OPTION_MULTI_PROFILE_AUTOSELECT = 'yggdrasil_multi_profile_autoselect';
     const OPTION_ALLOWED_ROLES            = 'yggdrasil_allowed_roles';
+    const OPTION_OAUTH_ENABLED            = 'yggdrasil_oauth_enabled';
+    const OPTION_LEGACY_AUTH_ENABLED      = 'yggdrasil_legacy_auth_enabled';
 
     /**
      * 注册钩子。
@@ -85,6 +87,11 @@ class Yggdrasil_Settings {
             'sanitize_callback' => [ __CLASS__, 'sanitize_allowed_roles' ],
             'default'           => [],
         ] );
+        register_setting( self::GROUP, self::OPTION_LEGACY_AUTH_ENABLED, [
+            'type'              => 'string',
+            'sanitize_callback' => [ __CLASS__, 'sanitize_checkbox' ],
+            'default'           => '1',
+        ] );
 
         // 皮肤与签名。
         register_setting( self::GROUP, self::OPTION_SIGN_TEXTURES, [
@@ -103,6 +110,13 @@ class Yggdrasil_Settings {
             'default'           => '',
         ] );
 
+        // OAuth 2.0 / Yggdrasil Connect。
+        register_setting( self::GROUP, self::OPTION_OAUTH_ENABLED, [
+            'type'              => 'string',
+            'sanitize_callback' => [ __CLASS__, 'sanitize_checkbox' ],
+            'default'           => '1',
+        ] );
+
         add_settings_section(
             'yggdrasil_section_profiles',
             '档案与令牌',
@@ -119,6 +133,12 @@ class Yggdrasil_Settings {
             'yggdrasil_section_skin',
             '皮肤与签名',
             [ __CLASS__, 'render_skin_section_intro' ],
+            self::PAGE
+        );
+        add_settings_section(
+            'yggdrasil_section_oauth',
+            'OAuth 2.0 登录（Yggdrasil Connect）',
+            [ __CLASS__, 'render_oauth_section_intro' ],
             self::PAGE
         );
 
@@ -217,6 +237,20 @@ class Yggdrasil_Settings {
                 'description' => '只有属于所选用户组的用户才能通过 Yggdrasil 登录。未选择任何用户组时允许所有用户登录。',
             ]
         );
+        add_settings_field(
+            self::OPTION_LEGACY_AUTH_ENABLED,
+            '传统密码登录',
+            [ __CLASS__, 'render_checkbox_field' ],
+            self::PAGE,
+            'yggdrasil_section_login',
+            [
+                'option'      => self::OPTION_LEGACY_AUTH_ENABLED,
+                'default'     => 1,
+                'label'       => '允许启动器使用用户名/密码直接登录（Yggdrasil AuthServer）',
+                'description' => '关闭后，/authserver/authenticate 与 /authserver/signout 将拒绝密码登录，已签发的传统令牌也会在 refresh/validate/join 时失效；'
+                    . '请先确认启动器已支持 Yggdrasil Connect（OAuth 2.0）并已开启 OAuth 登录。',
+            ]
+        );
 
         add_settings_field(
             self::OPTION_SIGN_TEXTURES,
@@ -254,6 +288,26 @@ class Yggdrasil_Settings {
                 'default'     => '',
                 'description' => '每行一个域名，会自动附加到 API 元数据的 skinDomains。站点主域名与上传域名已自动包含。',
             ]
+        );
+        add_settings_field(
+            self::OPTION_OAUTH_ENABLED,
+            '启用 OAuth 2.0 登录',
+            [ __CLASS__, 'render_checkbox_field' ],
+            self::PAGE,
+            'yggdrasil_section_oauth',
+            [
+                'option'      => self::OPTION_OAUTH_ENABLED,
+                'default'     => 1,
+                'label'       => '允许支持 Yggdrasil Connect 的启动器使用 OAuth 2.0 登录',
+                'description' => '启用后，启动器不再需要收集 WordPress 用户名和密码，而是通过浏览器授权。传统用户名/密码登录仍然保留，便于兼容旧启动器。',
+            ]
+        );
+        add_settings_field(
+            'yggdrasil_oauth_info',
+            '接入信息',
+            [ __CLASS__, 'render_oauth_info_field' ],
+            self::PAGE,
+            'yggdrasil_section_oauth'
         );
     }
 
@@ -297,6 +351,74 @@ class Yggdrasil_Settings {
      */
     public static function render_skin_section_intro() {
         echo '<p>控制皮肤材质属性签名与 API 元数据中的皮肤域名白名单。</p>';
+    }
+
+    /**
+     * OAuth 2.0 分区说明。
+     */
+    public static function render_oauth_section_intro() {
+        echo '<p>Yggdrasil Connect 基于 OAuth 2.0 与 OpenID Connect：用户在浏览器中登录 WordPress 并确认授权后，'
+            . '启动器再使用授权结果登录，因此不需要直接保存或提交 WordPress 密码。需要启用 PHP openssl 扩展并使用 HTTPS。</p>';
+    }
+
+    /**
+     * OAuth 2.0 接入信息（只读）。
+     */
+    public static function render_oauth_info_field() {
+        if ( ! class_exists( 'Yggdrasil_OAuth' ) ) {
+            echo '<p>OAuth 模块未加载。</p>';
+            return;
+        }
+
+        $available = Yggdrasil_OAuth::is_available();
+        $discovery = Yggdrasil_OAuth::get_discovery_url();
+        $issuer    = Yggdrasil_OAuth::get_issuer();
+        $client_id = Yggdrasil_OAuth::get_shared_client_id();
+        $page_url  = Yggdrasil_OAuth::get_page_url();
+        ?>
+        <table class="form-table" role="presentation">
+            <tbody>
+                <tr>
+                    <th scope="row">签名能力</th>
+                    <td>
+                        <?php if ( $available ) : ?>
+                            <strong>可用</strong>（RS256，PHP openssl）
+                        <?php else : ?>
+                            <strong>不可用</strong>：PHP openssl 扩展未启用，无法签发 ID 令牌。
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">发现文档（OpenID Configuration）</th>
+                    <td>
+                        <input type="text" class="regular-text code" value="<?php echo esc_attr( $discovery ); ?>" readonly="readonly" />
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Issuer</th>
+                    <td><code><?php echo esc_html( $issuer ); ?></code></td>
+                </tr>
+                <tr>
+                    <th scope="row">公用客户端 ID</th>
+                    <td>
+                        <input type="text" class="regular-text code" value="<?php echo esc_attr( $client_id ); ?>" readonly="readonly" />
+                        <p class="description">支持 Yggdrasil Connect 的启动器会从发现文档中读取该 ID，无需手动填写。</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">授权页面</th>
+                    <td>
+                        <?php if ( '' !== $page_url ) : ?>
+                            <a href="<?php echo esc_url( $page_url ); ?>" target="_blank" rel="noopener"><?php echo esc_html( $page_url ); ?></a>
+                            <p class="description">页面内容为 [yggdrasil_oauth] 短代码，可在前台手动访问。</p>
+                        <?php else : ?>
+                            <span>尚未创建，访问任意后台页面或保存一次设置即可自动创建。</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+        <?php
     }
 
     /**
@@ -518,6 +640,28 @@ class Yggdrasil_Settings {
      */
     public static function get_multi_profile_autoselect() {
         return self::get_bool_option( self::OPTION_MULTI_PROFILE_AUTOSELECT, true );
+    }
+
+    /**
+     * 是否启用 OAuth 2.0 登录。
+     *
+     * @return bool
+     */
+    public static function get_oauth_enabled() {
+        $enabled = self::get_bool_option( self::OPTION_OAUTH_ENABLED, true );
+
+        return (bool) apply_filters( 'yggdrasil_oauth_enabled', $enabled );
+    }
+
+    /**
+     * 是否允许传统用户名/密码登录（Yggdrasil AuthServer）。
+     *
+     * @return bool
+     */
+    public static function is_legacy_auth_enabled() {
+        $enabled = self::get_bool_option( self::OPTION_LEGACY_AUTH_ENABLED, true );
+
+        return (bool) apply_filters( 'yggdrasil_legacy_auth_enabled', $enabled );
     }
 
     /**

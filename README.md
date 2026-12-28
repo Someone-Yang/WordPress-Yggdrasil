@@ -9,6 +9,9 @@
 
 * **Yggdrasil 认证/会话模拟**：提供 AuthServer 与 SessionServer 的
   authenticate、refresh、validate、invalidate、signout、join、hasJoined、profile 接口。
+* **OAuth 2.0 登录（Yggdrasil Connect）**：支持 Yggdrasil Connect 草案，把登录改为
+  「浏览器授权 + OAuth 2.0/OIDC 令牌」，启动器不再接触 WordPress 用户名和密码；
+  支持设备代码流（启动器轮询）与授权代码流（PKCE）。
 * **多游戏档案**：一个 WordPress 用户可创建多个 Minecraft 角色档案，每个档案拥有独立的
   无符号 UUID、名称、皮肤与默认标记；登录时默认使用「默认档案」，也支持通过刷新接口切换档案。
 * **皮肤上传**：登录用户可在前台「游戏档案」页面为档案上传 PNG 皮肤（经典/纤细模型），
@@ -33,6 +36,7 @@
 * PHP 7.4 及以上
 * MySQL 5.6.5+ / MariaDB 10.1+（`DATETIME DEFAULT CURRENT_TIMESTAMP`）
 * 可选：PHP `openssl` 扩展（用于皮肤材质签名；未启用时仍可上传皮肤，但部分客户端可能拒绝未签名材质）
+  * OAuth 2.0 登录同样需要 `openssl`（用于签发 RS256 的 ID 令牌）；未启用时该功能自动不可用，传统登录不受影响
 
 > 兼容性：已在 WordPress 6.8.12 + PHP 8.4 + MariaDB 11.8 环境完成集成测试
 > （多档案管理、皮肤上传、皮肤 3D 预览、REST 认证/会话、0.2.x 数据升级、用户删除清理、后台配置页、
@@ -85,6 +89,8 @@
 * 签名 RSA 密钥位数（1024/2048/4096，仅影响尚未生成密钥的站点）
 * 额外皮肤域名白名单（每行一个，自动并入 API 元数据 `skinDomains`）
 * 允许登录的用户组（可多选；未选择时允许所有用户）
+* 是否启用 OAuth 2.0 登录（默认启用；关闭后 API 元数据不再声明 Yggdrasil Connect）
+* 是否允许传统用户名/密码登录（默认启用；关闭后 AuthServer 密码登录与传统令牌失效，适合只允许 OAuth 2.0 的站点）
 
 这些配置保存在 WordPress options 中；下方「扩展钩子」中的过滤器仍然有效，并会**覆盖**后台设置，
 便于代码级定制。
@@ -117,8 +123,72 @@ https://example.com/wp-json/yggdrasil/v1/
 ```
 
 * 在支持 authlib-injector 的启动器中填写上述地址，即可使用 WordPress 用户名/密码登录。
+* 若启动器支持 Yggdrasil Connect，会从元数据中的 `feature.openid_configuration_url`
+  发现 OAuth 端点并显示 OAuth 登录入口，此时推荐使用 OAuth（见下节）。
 * Minecraft 服务器可配合 authlib-injector 与 `online-mode=true` 使用该认证服务。
 * 插件会在元数据中返回皮肤域名白名单与签名公钥，客户端会据此加载和校验皮肤。
+
+### 启动器：OAuth 2.0 登录（Yggdrasil Connect）
+
+传统 Yggdrasil 登录需要启动器收集并发送 WordPress 用户名和密码，存在密码被恶意启动器、
+日志或中间人窃取的风险，也无法配合两步验证。Yggdrasil Connect 使用 OAuth 2.0 / OpenID Connect
+取代 AuthServer 部分：登录在浏览器中完成，启动器只拿到有权限范围、可过期、可吊销的令牌。
+
+插件把授权页面（短代码 `[yggdrasil_oauth]`）自动创建为「授权登录」页面，并在 API 元数据中
+声明 `feature.openid_configuration_url`。支持该协议的启动器（如 PCL-CE）会据此显示
+OAuth 登录入口。典型流程：
+
+1. 启动器中添加验证服务器并选择 OAuth 登录（或直接发起登录会话）；
+2. 启动器显示一个**授权码**并打开浏览器到站点的「授权登录」页面；
+3. 用户在 WordPress 登录（站点可正常启用两步验证、通行密钥、单点登录等插件），
+   选择要授权的游戏角色并确认权限；
+4. 启动器轮询获取访问令牌、刷新令牌与 ID 令牌，之后把访问令牌交给游戏用于进服。
+
+未登录访问授权页面时，插件会跳转到 WordPress 标准登录页（`wp-login.php`），登录后自动回到
+授权页面；因此站点上已有的两步验证、通行密钥、验证码（如 Cloudflare Turnstile）与单点登录插件
+都会正常生效，插件不会自行收集密码。
+
+安全要点：
+
+* **密码不离开站点**：WordPress 登录在浏览器中完成，启动器不会收到密码；
+* **细粒度权限**：只授予启动器明确申请的权限（见下表），进服令牌必须绑定角色；
+* **PKCE**：公共客户端使用授权代码流时强制 `S256` PKCE；
+* **短期令牌与轮换**：访问令牌有效期沿用「设置 → Yggdrasil → 令牌有效期」，
+  刷新令牌一次性使用并轮换，旧的访问令牌立即失效；
+* **传统登录仍保留**：旧启动器可以继续用用户名/密码登录，便于迁移。
+* **可彻底关闭密码登录**：在「设置 → Yggdrasil → 登录与进服」关闭「传统密码登录」后，
+  `/authserver/authenticate`、`/authserver/signout` 与旧令牌的 refresh/validate/join 都会被拒绝，
+  站点即可强制所有启动器走 OAuth 2.0。
+
+插件预置了一个公用客户端（`shared_client_id`，默认 `wordpress-yggdrasil`，可用过滤器修改），
+无需应用密钥；任何支持 Yggdrasil Connect 的启动器都可以使用它，因此每次授权都会在浏览器中
+明确询问用户。请仅在 HTTPS 站点启用该功能（协议要求所有端点使用 HTTPS）。
+OAuth 签名私钥保存在 WordPress options 中（与皮肤签名私钥相同），请保护好数据库备份；
+建议启用伪静态，便于 OIDC 客户端按 `issuer + /.well-known/openid-configuration` 发现端点。
+
+> **Nginx 注意事项**：部分站点会用 `location ~ /\. { return 404; }` 拦截所有点路径，
+> 这会把 `/wp-json/yggdrasil/v1/.well-known/openid-configuration` 变成 404。需要为该路径
+> （或 `/.well-known/`）增加精确放行并交给 WordPress 处理，例如：
+>
+> ```nginx
+> location = /wp-json/yggdrasil/v1/.well-known/openid-configuration {
+>     rewrite ^ /index.php?rest_route=/yggdrasil/v1/.well-known/openid-configuration? last;
+> }
+> ```
+
+支持的权限范围：
+
+| 权限范围 | 说明 |
+| --- | --- |
+| `openid` | 签发 ID 令牌，并允许访问用户信息端点 |
+| `profile` | 在 ID 令牌/用户信息中返回昵称等基础资料 |
+| `offline_access` | 签发刷新令牌 |
+| `Yggdrasil.PlayerProfiles.Select` | 选择并绑定一个游戏角色 |
+| `Yggdrasil.PlayerProfiles.Read` | 读取用户名下全部角色列表 |
+| `Yggdrasil.Server.Join` | 允许使用绑定的角色加入 Minecraft 服务器；必须同时申请 Select |
+
+> 说明：Yggdrasil Connect 仍是公开审阅中的草案，各启动器的支持程度不同；
+> 启动器不支持时不会显示该入口，不影响传统登录。PCL-CE 已支持，HMCL 的支持仍在合并过程中。
 
 ### 接口列表
 
@@ -134,6 +204,11 @@ https://example.com/wp-json/yggdrasil/v1/
 | GET | `/sessionserver/session/minecraft/hasJoined` | 验证进服会话并返回档案与材质属性 |
 | GET | `/sessionserver/session/minecraft/profile/{uuid}` | 按 UUID 查询档案（支持 `unsigned` 参数） |
 | GET | `/textures/{sha256}` | 输出净化后的皮肤 PNG（`Content-Type: image/png`） |
+| GET | `/.well-known/openid-configuration` | OpenID 提供者元数据（OAuth 端点、权限范围、公用客户端） |
+| GET | `/oauth/jwks` | ID 令牌签名公钥（JWKS） |
+| POST | `/oauth/device_code` | 设备代码流：申请设备代码与用户代码 |
+| POST | `/oauth/token` | 令牌端点：授权代码、设备代码、刷新令牌 |
+| GET/POST | `/oauth/userinfo` | 用户信息端点（Bearer 访问令牌） |
 
 拼接后例如：
 
@@ -148,8 +223,12 @@ https://example.com/wp-json/yggdrasil/v1/authserver/authenticate
 | `{prefix}ygg_profiles` | 游戏档案：UUID、名称、模型、皮肤、默认标记 |
 | `{prefix}ygg_tokens` | 访问令牌：绑定的用户与档案 |
 | `{prefix}ygg_joins` | 进服会话记录（60 秒过期） |
+| `{prefix}ygg_oauth_codes` | OAuth 授权代码（仅保存摘要） |
+| `{prefix}ygg_oauth_devices` | OAuth 设备代码（仅保存摘要） |
 
 插件使用 `dbDelta()` 做增量升级，使用 `ygg_db_version` 选项记录结构版本。
+OAuth 的访问令牌/刷新令牌摘要存放在 `ygg_tokens` 的扩展列中，与旧令牌共用同一张表；
+旧版本令牌没有 `oauth_client_id`，行为保持不变。
 
 ## 扩展钩子
 
@@ -171,6 +250,14 @@ https://example.com/wp-json/yggdrasil/v1/authserver/authenticate
 | `yggdrasil_skin_url` | 档案皮肤 URL（例如改用 CDN 时） |
 | `yggdrasil_textures_signed` | 是否对 textures 属性签名（返回 false 可关闭签名） |
 | `yggdrasil_profile_properties` | 档案属性数组（保留旧版签名：`$properties, $user_id, $profile`） |
+| `yggdrasil_oauth_enabled` | 是否启用 OAuth 2.0 登录（最终开关） |
+| `yggdrasil_legacy_auth_enabled` | 是否允许传统用户名/密码登录（默认 true） |
+| `yggdrasil_oauth_shared_client_id` | 公用客户端 ID，默认 `wordpress-yggdrasil` |
+| `yggdrasil_oauth_scopes_supported` | 支持的权限范围列表 |
+| `yggdrasil_oauth_access_token_ttl` | OAuth 访问令牌有效期（秒） |
+| `yggdrasil_oauth_refresh_token_ttl` | 刷新令牌有效期（秒，默认 30 天） |
+| `yggdrasil_oauth_authorization_code_ttl` | 授权代码有效期（秒，默认 600） |
+| `yggdrasil_oauth_device_code_ttl` | 设备代码有效期（秒，默认 300） |
 
 ### 动作
 
@@ -234,6 +321,17 @@ define( 'YGGDRASIL_REMOVE_DATA_ON_UNINSTALL', true );
 检查「设置 → Yggdrasil → 允许登录的用户组」。如果选择了用户组，只有属于这些组的用户才能登录；
 未选择任何用户组时允许所有用户。用户组被移除后，该用户已有的令牌也会在 validate/refresh/join 时失效。
 
+### 启动器里没有出现 OAuth 登录入口？
+
+1. 该启动器需要支持 Yggdrasil Connect。传统 authlib-injector 只实现用户名/密码登录，
+   不会识别 OAuth（例如旧版 HMCL、PCL2 原版等）。
+2. 确认「设置 → Yggdrasil → OAuth 2.0 登录」已启用，且站点使用 HTTPS。
+3. 确认 PHP `openssl` 扩展可用（设置页会显示签名能力）。
+4. 用 API 根地址请求元数据，确认 `meta["feature.openid_configuration_url"]` 存在且可访问；
+   该发现文档中的 `scopes_supported` 必须包含 `openid`、`Yggdrasil.PlayerProfiles.Select`、
+   `Yggdrasil.Server.Join`。
+5. 授权页面被删除时，可在设置页点击「创建授权页面」，或在任意页面插入 `[yggdrasil_oauth]`。
+
 ### 管理页面被误删了？
 
 在「设置」→「Yggdrasil」中点击「创建管理页面」，或手动在任意页面插入 `[yggdrasil_profiles]`。
@@ -248,6 +346,7 @@ includes/
   class-yggdrasil-profiles.php      档案 CRUD 与校验
   class-yggdrasil-skins.php         皮肤上传、PNG 净化、textures 签名
   class-yggdrasil-rest.php          Yggdrasil REST API
+  class-yggdrasil-oauth.php         OAuth 2.0 / Yggdrasil Connect（发现文档、令牌、授权页）
   class-yggdrasil-management.php    前台管理界面与后台设置页
   class-yggdrasil-admin-profiles.php 后台用户档案管理与用户列表档案列
 assets/
@@ -255,6 +354,7 @@ assets/
   js/yggdrasil-profiles.js          删除确认与本地皮肤预览
   css/yggdrasil-skin-viewer.css     皮肤 3D 预览样式
   js/yggdrasil-skin-viewer.js       皮肤 3D 预览（纯 CSS 3D，无依赖）
+  css/yggdrasil-oauth.css           OAuth 授权页面样式
 uninstall.php                       卸载清理
 ```
 
