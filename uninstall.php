@@ -23,6 +23,8 @@ $tables = [
     $wpdb->prefix . 'ygg_profiles',
     $wpdb->prefix . 'ygg_tokens',
     $wpdb->prefix . 'ygg_joins',
+    $wpdb->prefix . 'ygg_oauth_codes',
+    $wpdb->prefix . 'ygg_oauth_devices',
 ];
 
 foreach ( $tables as $table ) {
@@ -31,6 +33,7 @@ foreach ( $tables as $table ) {
 
 // 先记录管理页面 ID，再删除选项。
 $management_page_id = (int) get_option( 'ygg_management_page_id' );
+$oauth_page_id      = (int) get_option( 'ygg_oauth_page_id' );
 
 // 删除选项。
 $options = [
@@ -38,6 +41,8 @@ $options = [
     'ygg_textures_private_key',
     'ygg_textures_public_key',
     'ygg_management_page_id',
+    'ygg_oauth_page_id',
+    'ygg_oauth_private_key',
     'yggdrasil_max_profiles',
     'yggdrasil_max_tokens',
     'yggdrasil_token_expiry_days',
@@ -48,6 +53,8 @@ $options = [
     'yggdrasil_rsa_key_bits',
     'yggdrasil_extra_skin_domains',
     'yggdrasil_allowed_roles',
+    'yggdrasil_oauth_enabled',
+    'yggdrasil_legacy_auth_enabled',
 ];
 
 foreach ( $options as $option ) {
@@ -61,6 +68,9 @@ delete_metadata( 'user', 0, 'ygg_account_uuid', '', true );
 // 删除管理页面。
 if ( $management_page_id > 0 ) {
     wp_delete_post( $management_page_id, true );
+}
+if ( $oauth_page_id > 0 ) {
+    wp_delete_post( $oauth_page_id, true );
 }
 
 // 删除插件产生的 transient（通知、登录限速等）。

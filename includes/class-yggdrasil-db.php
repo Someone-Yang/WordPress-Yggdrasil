@@ -18,7 +18,7 @@ class Yggdrasil_DB {
     /**
      * 当前数据库结构版本。
      */
-    const DB_VERSION = '3.1';
+    const DB_VERSION = '4.0';
 
     /**
      * 获取档案表完整表名。
@@ -54,6 +54,28 @@ class Yggdrasil_DB {
     }
 
     /**
+     * 获取 OAuth 授权代码表完整表名。
+     *
+     * @return string
+     */
+    public static function oauth_codes_table() {
+        global $wpdb;
+
+        return $wpdb->prefix . 'ygg_oauth_codes';
+    }
+
+    /**
+     * 获取 OAuth 设备代码表完整表名。
+     *
+     * @return string
+     */
+    public static function oauth_devices_table() {
+        global $wpdb;
+
+        return $wpdb->prefix . 'ygg_oauth_devices';
+    }
+
+    /**
      * 建表、升级表结构并迁移旧数据（可重复执行）。
      *
      * @return void
@@ -66,6 +88,8 @@ class Yggdrasil_DB {
         $profiles_table = self::profiles_table();
         $tokens_table   = self::tokens_table();
         $joins_table    = self::joins_table();
+        $codes_table    = self::oauth_codes_table();
+        $devices_table  = self::oauth_devices_table();
 
         // 档案表：完整建表语句，便于 dbDelta 增量升级。
         $sql_profiles = "CREATE TABLE {$profiles_table} (
@@ -98,9 +122,16 @@ class Yggdrasil_DB {
             profile_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
             expires DATETIME NOT NULL,
             created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            oauth_client_id VARCHAR(191) NOT NULL DEFAULT '',
+            scopes VARCHAR(1024) NOT NULL DEFAULT '',
+            grant_type VARCHAR(64) NOT NULL DEFAULT '',
+            refresh_token_hash CHAR(64) NOT NULL DEFAULT '',
+            refresh_expires DATETIME NULL DEFAULT NULL,
             PRIMARY KEY  (id),
             UNIQUE KEY access_token (access_token),
-            KEY user_id (user_id)
+            KEY user_id (user_id),
+            KEY oauth_client_id (oauth_client_id),
+            KEY refresh_token_hash (refresh_token_hash)
         ) {$charset_collate};";
 
         // 进服记录表：保留原有字段，新增 created 索引。
@@ -114,10 +145,53 @@ class Yggdrasil_DB {
             KEY created (created)
         ) {$charset_collate};";
 
+        // OAuth 授权代码表：只保存代码的 SHA-256 摘要，代码本身不落库。
+        $sql_codes = "CREATE TABLE {$codes_table} (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            code_hash CHAR(64) NOT NULL,
+            client_id VARCHAR(191) NOT NULL DEFAULT '',
+            user_id BIGINT UNSIGNED NOT NULL,
+            profile_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            scopes VARCHAR(1024) NOT NULL DEFAULT '',
+            redirect_uri VARCHAR(1024) NOT NULL DEFAULT '',
+            code_challenge VARCHAR(128) NOT NULL DEFAULT '',
+            code_challenge_method VARCHAR(16) NOT NULL DEFAULT '',
+            nonce VARCHAR(255) NOT NULL DEFAULT '',
+            expires DATETIME NOT NULL,
+            created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY  (id),
+            UNIQUE KEY code_hash (code_hash),
+            KEY user_id (user_id),
+            KEY expires (expires)
+        ) {$charset_collate};";
+
+        // OAuth 设备代码表：同样只保存设备代码与用户代码的摘要。
+        $sql_devices = "CREATE TABLE {$devices_table} (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            device_code_hash CHAR(64) NOT NULL,
+            user_code_hash CHAR(64) NOT NULL,
+            client_id VARCHAR(191) NOT NULL DEFAULT '',
+            scopes VARCHAR(1024) NOT NULL DEFAULT '',
+            status VARCHAR(16) NOT NULL DEFAULT 'pending',
+            user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            profile_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            expires DATETIME NOT NULL,
+            poll_interval INT UNSIGNED NOT NULL DEFAULT 5,
+            last_polled DATETIME NULL DEFAULT NULL,
+            created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY  (id),
+            UNIQUE KEY device_code_hash (device_code_hash),
+            KEY user_code_hash (user_code_hash),
+            KEY status (status),
+            KEY expires (expires)
+        ) {$charset_collate};";
+
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         dbDelta( $sql_profiles );
         dbDelta( $sql_tokens );
         dbDelta( $sql_joins );
+        dbDelta( $sql_codes );
+        dbDelta( $sql_devices );
 
         // 迁移旧数据：任何一步失败都不应产生致命错误，下次可重试。
         $migration_ok = true;
@@ -131,12 +205,14 @@ class Yggdrasil_DB {
             $migration_ok = false;
         }
 
-        // 仅当三张表都存在且迁移未异常时才标记版本，避免升级被误记为完成。
+        // 仅当全部数据表都存在且迁移未异常时才标记版本，避免升级被误记为完成。
         if (
             $migration_ok
             && self::table_exists( $profiles_table )
             && self::table_exists( $tokens_table )
             && self::table_exists( $joins_table )
+            && self::table_exists( $codes_table )
+            && self::table_exists( $devices_table )
         ) {
             update_option( 'ygg_db_version', self::DB_VERSION );
         }
@@ -378,9 +454,10 @@ class Yggdrasil_DB {
             "UPDATE {$tokens_table} t
             INNER JOIN {$profiles_table} p ON p.user_id = t.user_id AND p.is_default = %d
             SET t.profile_id = p.id
-            WHERE t.profile_id = %d",
+            WHERE t.profile_id = %d AND t.oauth_client_id = %s",
             1,
-            0
+            0,
+            ''
         );
 
         $wpdb->query( $sql );
